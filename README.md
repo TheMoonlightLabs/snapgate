@@ -1,15 +1,18 @@
 # SnapGate
 
+[![Uptime](https://healthchecks.io/b/2/e06d8200-84be-4ba6-965c-893e9c00be53.svg)](https://app-snapgate.sorcora.com/health)
+
 Zero-login, stateless commit-pinned agent handoff & negative-invariant verifier for **Claude Code, Cursor, Codex, and Pi**.
 
-- **Live Worker & UI:** https://an-devon-snapgate.moonlightlabs.workers.dev
-- **Agent Spec:** https://an-devon-snapgate.moonlightlabs.workers.dev/SKILL.md
-- **OpenAPI 3.1:** https://an-devon-snapgate.moonlightlabs.workers.dev/openapi.json
+- **Live Worker & UI:** https://app-snapgate.sorcora.com
+- **GitHub Pages UI:** https://themoonlightlabs.github.io/snapgate/
+- **Agent Spec:** https://app-snapgate.sorcora.com/SKILL.md
+- **OpenAPI 3.1:** https://app-snapgate.sorcora.com/openapi.json
 
 ## Quick Start (`curl`)
 
 ```bash
-curl -sS -X POST https://an-devon-snapgate.moonlightlabs.workers.dev/verify \
+curl -sS -X POST https://app-snapgate.sorcora.com/verify \
   -H "Content-Type: application/json" \
   -d '{
     "repo": "octocat/Hello-World",
