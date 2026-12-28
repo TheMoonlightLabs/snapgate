@@ -1,7 +1,7 @@
 // SnapGate — Stateless Commit-Pinned Agent Handoff & Negative-Invariant Verifier
 // Cloudflare Worker (ES Module)
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_PATTERNS = 50;
 const MAX_UNVERIFIED = 50;
@@ -24,34 +24,37 @@ const CORS_HEADERS = {
 /**
  * Normalize a repository file path to defeat traversal, backslash, and encoding tricks.
  */
-export function normalizeRepoPath(raw) {
+export function normalizeRepoPath(raw, { decode = true } = {}) {
   if (typeof raw !== "string") return "";
-  let s = raw.trim();
-  try {
-    s = decodeURIComponent(s);
-  } catch {
-    // keep raw if malformed percent-encoding
-  }
-  s = s.replace(/\\/g, "/");
+  let s = raw.replace(/\0/g, "").replace(/\\/g, "/");
   const parts = [];
-  for (const seg of s.split("/")) {
+  for (let seg of s.split("/")) {
+    if (decode) {
+      try {
+        seg = decodeURIComponent(seg);
+      } catch {
+        // keep segment as-is if malformed percent-encoding
+      }
+      seg = seg.replace(/\0/g, "");
+    }
     if (!seg || seg === ".") continue;
     if (seg === "..") {
       if (parts.length > 0) parts.pop();
       continue;
     }
-    parts.push(seg);
+    parts.push(seg.normalize("NFC"));
   }
   return parts.join("/");
 }
 
 /**
  * Safe, non-backtracking glob matcher supporting `*`, `**`, and `?`.
+ * Case-insensitive by default to protect against case-insensitive filesystem bypasses.
  * Avoids RegExp catastrophic backtracking (ReDoS).
  */
 export function globMatch(pattern, path) {
-  const normPat = normalizeRepoPath(pattern);
-  const normPath = normalizeRepoPath(path);
+  const normPat = normalizeRepoPath(pattern, { decode: false }).toLowerCase();
+  const normPath = normalizeRepoPath(path, { decode: true }).toLowerCase();
   if (!normPat || !normPath) return false;
 
   const pSegs = normPat.split("/");
@@ -110,28 +113,39 @@ export function validateVerifyRequest(body) {
     return { ok: false, error: "Request body must be a JSON object." };
   }
   const repo = typeof body.repo === "string" ? body.repo.trim() : "";
-  if (!REPO_RE.test(repo) || repo.includes("..")) {
+  const [owner, name] = repo.split("/");
+  if (!REPO_RE.test(repo) || repo.includes("..") || owner === "." || name === ".") {
     return { ok: false, error: "Invalid 'repo'. Expected 'owner/name' (e.g. 'vercel/next.js')." };
   }
-  const base_sha = typeof body.base_sha === "string" ? body.base_sha.trim() : "";
+  const rawSha = body.base_sha !== undefined ? body.base_sha : body.commit_sha;
+  const base_sha = typeof rawSha === "string" ? rawSha.trim() : "";
   if (!SHA_RE.test(base_sha)) {
     return { ok: false, error: "Invalid 'base_sha'. Expected 7-40 hex commit SHA." };
   }
-  const head_ref = typeof body.head_ref === "string" && body.head_ref.trim()
-    ? body.head_ref.trim()
-    : "HEAD";
+  let head_ref = "HEAD";
+  if (body.head_ref !== undefined) {
+    if (typeof body.head_ref !== "string" || !body.head_ref.trim()) {
+      return { ok: false, error: "Invalid 'head_ref'. Expected non-empty branch name, tag, or commit SHA." };
+    }
+    head_ref = body.head_ref.trim();
+  }
   if (!REF_RE.test(head_ref) || head_ref.includes("..")) {
     return { ok: false, error: "Invalid 'head_ref'. Expected branch name, tag, or commit SHA." };
   }
 
   let forbidden_paths = DEFAULT_FORBIDDEN_PATHS;
-  if (body.forbidden_paths !== undefined) {
-    if (!Array.isArray(body.forbidden_paths) || body.forbidden_paths.length > MAX_PATTERNS) {
+  const rawForbidden = body.forbidden_paths !== undefined ? body.forbidden_paths : body.negative_invariants;
+  if (rawForbidden !== undefined) {
+    if (!Array.isArray(rawForbidden) || rawForbidden.length > MAX_PATTERNS) {
       return { ok: false, error: `'forbidden_paths' must be an array of <= ${MAX_PATTERNS} strings.` };
     }
-    forbidden_paths = body.forbidden_paths
-      .filter((p) => typeof p === "string" && p.trim().length > 0 && p.length <= 200)
-      .map((p) => p.trim());
+    forbidden_paths = [];
+    for (const p of rawForbidden) {
+      if (typeof p !== "string" || !p.trim() || p.length > 200 || p.includes("\0")) {
+        return { ok: false, error: "Every entry in 'forbidden_paths' must be a non-empty string (<= 200 chars, no null bytes)." };
+      }
+      forbidden_paths.push(p.trim());
+    }
   }
 
   let expected_paths = [];
@@ -139,9 +153,12 @@ export function validateVerifyRequest(body) {
     if (!Array.isArray(body.expected_paths) || body.expected_paths.length > MAX_PATTERNS) {
       return { ok: false, error: `'expected_paths' must be an array of <= ${MAX_PATTERNS} strings.` };
     }
-    expected_paths = body.expected_paths
-      .filter((p) => typeof p === "string" && p.trim().length > 0 && p.length <= 200)
-      .map((p) => p.trim());
+    for (const p of body.expected_paths) {
+      if (typeof p !== "string" || !p.trim() || p.length > 200 || p.includes("\0")) {
+        return { ok: false, error: "Every entry in 'expected_paths' must be a non-empty string (<= 200 chars, no null bytes)." };
+      }
+      expected_paths.push(p.trim());
+    }
   }
 
   let unverified_items = [];
@@ -149,9 +166,12 @@ export function validateVerifyRequest(body) {
     if (!Array.isArray(body.unverified_items) || body.unverified_items.length > MAX_UNVERIFIED) {
       return { ok: false, error: `'unverified_items' must be an array of <= ${MAX_UNVERIFIED} strings.` };
     }
-    unverified_items = body.unverified_items
-      .filter((u) => typeof u === "string" && u.trim().length > 0)
-      .map((u) => u.trim().slice(0, 240));
+    for (const u of body.unverified_items) {
+      if (typeof u !== "string" || !u.trim() || u.length > 240) {
+        return { ok: false, error: "Every entry in 'unverified_items' must be a non-empty string (<= 240 chars)." };
+      }
+      unverified_items.push(u.trim());
+    }
   }
 
   return {
@@ -164,20 +184,26 @@ export function validateVerifyRequest(body) {
  * Pure verdict evaluator given GitHub Compare API data + request invariants.
  */
 export function evaluateHandoff(req, compareData) {
-  const baseShaFull = compareData.base_commit?.sha || req.base_sha;
+  const safeData = compareData && typeof compareData === "object" && !Array.isArray(compareData) ? compareData : {};
+  const commits = Array.isArray(safeData.commits) ? safeData.commits.filter((c) => c && typeof c === "object") : [];
+  const baseShaFull = safeData.base_commit?.sha || req.base_sha;
   const headShaFull =
-    compareData.commits && compareData.commits.length > 0
-      ? compareData.commits[compareData.commits.length - 1].sha
-      : compareData.merge_base_commit?.sha || baseShaFull;
+    commits.length > 0
+      ? commits[commits.length - 1]?.sha || baseShaFull
+      : safeData.merge_base_commit?.sha || baseShaFull;
 
-  const aheadBy = Number(compareData.ahead_by || 0);
-  const behindBy = Number(compareData.behind_by || 0);
-  const status = String(compareData.status || "identical");
+  const aheadBy = Number(safeData.ahead_by || 0);
+  const behindBy = Number(safeData.behind_by || 0);
+  const status = String(safeData.status || "identical");
   const isStale = status !== "identical" || aheadBy > 0 || behindBy > 0;
 
-  const rawFiles = Array.isArray(compareData.files) ? compareData.files : [];
+  const rawFiles = Array.isArray(safeData.files)
+    ? safeData.files.filter((f) => f && typeof f === "object")
+    : [];
+  const filesTruncated = rawFiles.length >= 300;
   const changedFiles = rawFiles.map((f) => ({
     filename: normalizeRepoPath(f.filename || ""),
+    previous_filename: f.previous_filename ? normalizeRepoPath(f.previous_filename) : null,
     status: String(f.status || "modified"),
     additions: Number(f.additions || 0),
     deletions: Number(f.deletions || 0),
@@ -185,20 +211,27 @@ export function evaluateHandoff(req, compareData) {
 
   const invariantViolations = [];
   for (const file of changedFiles) {
+    const pathsToCheck = file.previous_filename
+      ? [file.filename, file.previous_filename]
+      : [file.filename];
     for (const pat of req.forbidden_paths) {
-      if (globMatch(pat, file.filename)) {
-        invariantViolations.push({
-          rule: pat,
-          file: file.filename,
-          change_status: file.status,
-        });
+      for (const candidate of pathsToCheck) {
+        if (globMatch(pat, candidate)) {
+          invariantViolations.push({
+            rule: pat,
+            file: candidate,
+            change_status: file.status,
+          });
+        }
       }
     }
   }
 
   const missingExpected = [];
   for (const pat of req.expected_paths) {
-    const matched = changedFiles.some((f) => globMatch(pat, f.filename));
+    const matched = changedFiles.some(
+      (f) => globMatch(pat, f.filename) || (f.previous_filename && globMatch(pat, f.previous_filename))
+    );
     if (!matched) missingExpected.push(pat);
   }
 
@@ -247,14 +280,15 @@ export function evaluateHandoff(req, compareData) {
       is_stale: isStale,
       ahead_by: aheadBy,
       behind_by: behindBy,
-      total_commits: Number(compareData.total_commits || 0),
+      total_commits: Number(safeData.total_commits || 0),
       changed_files_count: changedFiles.length,
+      files_truncated: filesTruncated,
     },
     invariant_violations: invariantViolations,
     missing_expected_paths: missingExpected,
     unverified_items: req.unverified_items,
     changed_files: changedFiles.slice(0, 50),
-    compare_url: compareData.html_url || `https://github.com/${req.repo}/compare/${req.base_sha}...${req.head_ref}`,
+    compare_url: safeData.html_url || `https://github.com/${req.repo}/compare/${req.base_sha}...${req.head_ref}`,
   };
 }
 
@@ -538,7 +572,7 @@ export default {
       } catch {
         return jsonResponse({ ok: false, error: "Failed to read request body." }, 400);
       }
-      if (rawText.length > MAX_BODY_BYTES) {
+      if (new TextEncoder().encode(rawText).byteLength > MAX_BODY_BYTES) {
         return jsonResponse({ ok: false, error: `Payload exceeds ${MAX_BODY_BYTES} bytes.` }, 413);
       }
 
@@ -555,8 +589,13 @@ export default {
       }
 
       const req = validated.value;
-      const ghUrl = `https://api.github.com/repos/${req.repo}/compare/${encodeURIComponent(req.base_sha)}...${encodeURIComponent(req.head_ref)}`;
-      const userToken = request.headers.get("X-GitHub-Token") || "";
+      const encodedHeadRef = req.head_ref.split("/").map(encodeURIComponent).join("/");
+      const ghUrl = `https://api.github.com/repos/${req.repo}/compare/${encodeURIComponent(req.base_sha)}...${encodedHeadRef}`;
+      const rawToken = request.headers.get("X-GitHub-Token");
+      const userToken = rawToken ? rawToken.trim() : "";
+      if (userToken && /[\s\x00-\x1f\x7f]/.test(userToken)) {
+        return jsonResponse({ ok: false, error: "Invalid X-GitHub-Token header." }, 400);
+      }
 
       const ghHeaders = {
         Accept: "application/vnd.github+json",
@@ -564,7 +603,7 @@ export default {
         "X-GitHub-Api-Version": "2022-11-28",
       };
       if (userToken) {
-        ghHeaders.Authorization = `Bearer ${userToken.trim()}`;
+        ghHeaders.Authorization = `Bearer ${userToken}`;
       }
 
       let ghRes;
@@ -573,10 +612,13 @@ export default {
           headers: ghHeaders,
           cf: userToken ? undefined : { cacheTtl: 60, cacheEverything: true },
         });
-      } catch (err) {
-        return jsonResponse({ ok: false, error: "Upstream GitHub API unreachable.", detail: String(err) }, 502);
+      } catch {
+        return jsonResponse({ ok: false, error: "Upstream GitHub API unreachable." }, 502);
       }
 
+      if (ghRes.status === 401) {
+        return jsonResponse({ ok: false, error: "GitHub API rejected X-GitHub-Token (401 Unauthorized)." }, 401);
+      }
       if (ghRes.status === 404) {
         return jsonResponse({
           ok: false,
@@ -597,7 +639,15 @@ export default {
         }, 502);
       }
 
-      const compareData = await ghRes.json();
+      let compareData;
+      try {
+        compareData = await ghRes.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "Upstream GitHub API returned malformed JSON." }, 502);
+      }
+      if (!compareData || typeof compareData !== "object" || Array.isArray(compareData)) {
+        return jsonResponse({ ok: false, error: "Upstream GitHub API returned unexpected payload shape." }, 502);
+      }
       const receipt = evaluateHandoff(req, compareData);
       receipt.checked_at = new Date().toISOString();
       receipt.receipt_hash = await sha256Hex(JSON.stringify({
