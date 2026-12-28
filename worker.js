@@ -1,7 +1,7 @@
 // SnapGate — Stateless Commit-Pinned Agent Handoff & Negative-Invariant Verifier
 // Cloudflare Worker (ES Module)
 
-const VERSION = "0.1.1";
+const VERSION = "0.2.0";
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_PATTERNS = 50;
 const MAX_UNVERIFIED = 50;
@@ -545,7 +545,7 @@ export default {
         ok: true,
         service: "snapgate",
         version: VERSION,
-        endpoints: ["/", "/verify", "/SKILL.md", "/openapi.json", "/health"],
+        endpoints: ["/", "/verify", "/verify/batch", "/SKILL.md", "/openapi.json", "/health"],
       });
     }
 
@@ -558,6 +558,52 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/openapi.json") {
       return jsonResponse(buildOpenApi(url.origin));
+    }
+
+    if (request.method === "POST" && url.pathname === "/verify/batch") {
+      let rawText = "";
+      try {
+        rawText = await request.text();
+      } catch {
+        return jsonResponse({ ok: false, error: "Failed to read request body." }, 400);
+      }
+      if (new TextEncoder().encode(rawText).byteLength > MAX_BODY_BYTES) {
+        return jsonResponse({ ok: false, error: `Payload exceeds ${MAX_BODY_BYTES} bytes.` }, 413);
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+      }
+      const items = Array.isArray(parsed?.items) ? parsed.items : null;
+      if (!items || items.length === 0 || items.length > 10) {
+        return jsonResponse({ ok: false, error: "Expected 'items' array with 1..10 verification requests." }, 400);
+      }
+      const rawToken = request.headers.get("X-GitHub-Token");
+      const results = [];
+      for (const item of items) {
+        const subReq = new Request(`${url.origin}/verify`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(rawToken ? { "X-GitHub-Token": rawToken } : {}),
+          },
+          body: JSON.stringify(item),
+        });
+        const subRes = await this.fetch(subReq, env, ctx);
+        const subData = await subRes.json();
+        results.push({ status: subRes.status, ...subData });
+      }
+      const allPassed = results.every((r) => r.ok && r.verdict === "passed");
+      return jsonResponse({
+        ok: true,
+        schema_version: "snapgate.batch.v1",
+        count: results.length,
+        all_passed: allPassed,
+        needs_human_approval: !allPassed,
+        results,
+      }, 200);
     }
 
     if (request.method === "POST" && url.pathname === "/verify") {
