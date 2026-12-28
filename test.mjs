@@ -144,3 +144,33 @@ test("worker.fetch handles malformed upstream JSON with 502 instead of 500", asy
     globalThis.fetch = origFetch;
   }
 });
+
+test("POST /verify/batch verifies multiple items and computes aggregate all_passed", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ status: "identical", ahead_by: 0, behind_by: 0, base_commit: { sha: "7fd1a60" }, commits: [], files: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  try {
+    const res = await worker.fetch(new Request("https://snapgate.test/verify/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        items: [
+          { repo: "octocat/Hello-World", base_sha: "7fd1a60" },
+          { repo: "octocat/Hello-World", base_sha: "7fd1a60", unverified_items: ["Check staging"] },
+        ],
+      }),
+    }));
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.count, 2);
+    assert.equal(data.all_passed, false);
+    assert.equal(data.results[0].verdict, "passed");
+    assert.equal(data.results[1].verdict, "needs_human_approval");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
