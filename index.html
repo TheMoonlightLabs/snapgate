@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SnapGate — Commit-Pinned Agent Handoff &amp; Invariant Verifier</title>
+  <style>
+    :root {
+      --bg: #070b12;
+      --surface: #0e1522;
+      --border: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+      padding: 24px 16px 64px;
+    }
+    .container { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+      border-bottom: 1px solid var(--border); padding-bottom: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 32px; height: 32px; border-radius: 8px;
+      background: linear-gradient(135deg, #0284c7, #34d399);
+      display: grid; place-items: center; font-family: var(--mono); font-weight: 800; color: #070b12;
+    }
+    h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+    .subtitle { font-size: 13px; color: var(--muted); }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      font-family: var(--mono); font-size: 11px; padding: 4px 10px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    }
+    .badge.live { color: var(--green); border-color: rgba(52, 211, 153, 0.35); }
+
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .card-title { font-size: 13px; font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+
+    .fixtures { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .fixture-btn {
+      font-family: var(--mono); font-size: 12px; padding: 6px 12px; border-radius: 6px;
+      background: #131c2e; border: 1px solid var(--border); color: var(--accent); cursor: pointer;
+    }
+    .fixture-btn:hover { border-color: var(--accent); background: #17233a; }
+
+    .form-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px; }
+    @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+    label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-family: var(--mono); color: var(--muted); }
+    input, textarea {
+      background: #070b12; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+      color: var(--text); font-family: var(--mono); font-size: 13px; outline: none;
+    }
+    input:focus, textarea:focus { border-color: var(--accent); }
+
+    .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .btn-primary {
+      background: var(--accent); color: #070b12; font-family: var(--mono); font-weight: 700; font-size: 13px;
+      padding: 10px 18px; border: none; border-radius: 8px; cursor: pointer;
+    }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .status-banner {
+      display: none; padding: 14px 16px; border-radius: 10px; font-family: var(--mono); font-size: 13px;
+      justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+    }
+    .status-banner.show { display: flex; }
+    .status-pass { background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.4); color: var(--green); }
+    .status-stale { background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.4); color: var(--amber); }
+    .status-fail { background: rgba(248, 113, 113, 0.12); border: 1px solid rgba(248, 113, 113, 0.4); color: var(--red); }
+
+    pre {
+      background: #070b12; border: 1px solid var(--border); border-radius: 8px; padding: 14px;
+      font-family: var(--mono); font-size: 12px; overflow-x: auto; color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">SG</div>
+        <div>
+          <h1>SnapGate</h1>
+          <div class="subtitle">Zero-Login Commit-Pinned Agent Handoff &amp; Invariant Verifier</div>
+        </div>
+      </div>
+      <div class="badges">
+        <span class="badge live">STATELESS · 0 LOGIN</span>
+        <span class="badge">CLAUDE CODE · CURSOR · PI</span>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="card-title">1. Try a Real-Repo Fixture (30s Cold Test)</div>
+      <div class="fixtures">
+        <button class="fixture-btn" onclick="loadFixture('TheMoonlightLabs/snapgate', 'HEAD', 'no hardcoded secrets\nno eval(')">TheMoonlightLabs/snapgate (HEAD)</button>
+        <button class="fixture-btn" onclick="loadFixture('expressjs/express', 'HEAD', 'no console.log in lib/')">expressjs/express (HEAD)</button>
+      </div>
+
+      <div class="form-grid">
+        <label>
+          GITHUB REPO (owner/name)
+          <input id="repoInput" type="text" value="TheMoonlightLabs/snapgate" placeholder="owner/repo" />
+        </label>
+        <label>
+          PINNED COMMIT SHA (or HEAD)
+          <input id="shaInput" type="text" value="HEAD" placeholder="HEAD or 40-char SHA" />
+        </label>
+      </div>
+
+      <label>
+        NEGATIVE INVARIANTS (one per line)
+        <textarea id="invInput" rows="2">no hardcoded secrets
+no console.log in src/</textarea>
+      </label>
+
+      <label>
+        WORKER API ENDPOINT
+        <input id="apiInput" type="text" value="https://an-devon-snapgate.moonlightlabs.workers.dev/verify" />
+      </label>
+
+      <div class="actions">
+        <button class="btn-primary" id="verifyBtn" onclick="runVerify()">Verify Commit &amp; Generate Handoff</button>
+        <span class="subtitle" id="latencyTxt"></span>
+      </div>
+    </section>
+
+    <div id="statusBanner" class="status-banner">
+      <span id="statusText"></span>
+      <button class="fixture-btn" onclick="copyHandoff()">Copy Handoff JSON</button>
+    </div>
+
+    <section class="card" id="resultCard" style="display:none;">
+      <div class="card-title">2. Verified Handoff Payload</div>
+      <pre id="resultJson"></pre>
+    </section>
+  </div>
+
+  <script>
+    let lastPayload = null;
+
+    function loadFixture(repo, sha, inv) {
+      document.getElementById("repoInput").value = repo;
+      document.getElementById("shaInput").value = sha;
+      document.getElementById("invInput").value = inv;
+    }
+
+    async function runVerify() {
+      const btn = document.getElementById("verifyBtn");
+      const banner = document.getElementById("statusBanner");
+      const resultCard = document.getElementById("resultCard");
+      const resultJson = document.getElementById("resultJson");
+      const latencyTxt = document.getElementById("latencyTxt");
+
+      const repo = document.getElementById("repoInput").value.trim();
+      const commit_sha = document.getElementById("shaInput").value.trim() || "HEAD";
+      const negative_invariants = document.getElementById("invInput").value.split("\n").map(s => s.trim()).filter(Boolean);
+      const apiUrl = document.getElementById("apiInput").value.trim();
+
+      btn.disabled = true;
+      btn.textContent = "Verifying...";
+      const t0 = performance.now();
+
+      try {
+        const res = await fetch(apiUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repo, commit_sha, negative_invariants })
+        });
+        const data = await res.json();
+        const ms = Math.round(performance.now() - t0);
+        latencyTxt.textContent = `${ms} ms · HTTP ${res.status}`;
+
+        lastPayload = data;
+        resultCard.style.display = "flex";
+        resultJson.textContent = JSON.stringify(data, null, 2);
+
+        banner.className = "status-banner show " + (data.needs_human_approval ? "status-stale" : res.ok ? "status-pass" : "status-fail");
+        document.getElementById("statusText").textContent =
+          `STATUS: ${data.status || (res.ok ? "VERIFIED" : "ERROR")} · NEEDS_HUMAN_APPROVAL: ${!!data.needs_human_approval}`;
+      } catch (err) {
+        banner.className = "status-banner show status-fail";
+        document.getElementById("statusText").textContent = "Request failed: " + err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Verify Commit & Generate Handoff";
+      }
+    }
+
+    function copyHandoff() {
+      if (!lastPayload) return;
+      navigator.clipboard.writeText(JSON.stringify(lastPayload, null, 2));
+    }
+  </script>
+</body>
+</html>
