@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
+import worker, {
   normalizeRepoPath,
   globMatch,
   validateVerifyRequest,
@@ -104,4 +104,43 @@ test("evaluateHandoff enforces needs_human_approval when unverified_items remain
   });
   assert.equal(receipt.verdict, "needs_human_approval");
   assert.equal(receipt.needs_human_approval, true);
+});
+
+test("v0.1.1 security hardening: renamed-file bypass, null bytes, case-insensitivity, dot-segments", () => {
+  // Null byte and case bypasses
+  assert.equal(globMatch("**/.env*", ".ENV%00"), true);
+  assert.equal(globMatch(".github/workflows/**", ".GitHub/Workflows/ci.yml"), true);
+
+  // Dot segment repo rejected
+  assert.equal(validateVerifyRequest({ repo: "octocat/.", base_sha: "7fd1a60" }).ok, false);
+  // Invalid forbidden_paths item rejected fail-closed (not silently dropped)
+  assert.equal(validateVerifyRequest({ repo: "octocat/Hello-World", base_sha: "7fd1a60", forbidden_paths: [123] }).ok, false);
+
+  // Renamed forbidden file caught via previous_filename
+  const req = validateVerifyRequest({ repo: "octocat/Hello-World", base_sha: "553c207", head_ref: "master" }).value;
+  const receipt = evaluateHandoff(req, {
+    status: "ahead",
+    ahead_by: 1,
+    behind_by: 0,
+    files: [{ filename: "docs/ci.yml", previous_filename: ".github/workflows/ci.yml", status: "renamed" }],
+  });
+  assert.equal(receipt.verdict, "failed");
+  assert.equal(receipt.invariant_violations.length, 1);
+});
+
+test("worker.fetch handles malformed upstream JSON with 502 instead of 500", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("not-json", { status: 200 });
+  try {
+    const res = await worker.fetch(new Request("https://snapgate.test/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo: "octocat/Hello-World", base_sha: "7fd1a60" }),
+    }));
+    assert.equal(res.status, 502);
+    const data = await res.json();
+    assert.equal(data.ok, false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
